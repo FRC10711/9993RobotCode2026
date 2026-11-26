@@ -2,10 +2,12 @@ package frc.robot;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 import org.littletonrobotics.junction.Logger;
 
 import com.ctre.phoenix6.BaseStatusSignal;
+import com.ctre.phoenix6.StatusCode;
 import com.ctre.phoenix6.StatusSignal;
 import com.ctre.phoenix6.configs.CANrangeConfiguration;
 import com.ctre.phoenix6.configs.TalonFXConfiguration;
@@ -21,6 +23,10 @@ import com.ctre.phoenix6.signals.NeutralModeValue;
 
 import edu.wpi.first.math.util.Units;
 import edu.wpi.first.units.measure.Angle;
+import edu.wpi.first.units.measure.AngularAcceleration;
+import edu.wpi.first.units.measure.AngularVelocity;
+import edu.wpi.first.units.measure.Current;
+import edu.wpi.first.units.measure.Voltage;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
 import edu.wpi.first.wpilibj2.command.WaitCommand;
@@ -70,6 +76,8 @@ public class RobotIOReal implements RobotIO {
     // Program States
     // 
 
+    private final VoltageOut voltageControl = new VoltageOut(0);
+
     private final ArrayList<BaseStatusSignal> signals = new ArrayList<>();
 
     private final MotorIOTalonFX pivotMotor     = initPivotMotor();
@@ -79,12 +87,22 @@ public class RobotIOReal implements RobotIO {
     private final EffectorIOReal effector = new EffectorIOReal(signals);
 
     private boolean zeroed = false;
+    private double pivotRotations = 0;
+
+    // it seems adding these signals improves the closed loop control of the arm
+    private final DebugStatus pivotStatus = new DebugStatus(pivotMotor.talon, signals);
+    private final DebugStatus extensionStatus = new DebugStatus(extensionMotor.talon, signals);
+
+    RobotIOReal() {
+        StatusCode frequencyStatus = BaseStatusSignal.setUpdateFrequencyForAll(20, signals);
+        Logger.recordOutput("SignalFrequencyStatus", frequencyStatus.toString());
+    }
 
     @Override
     public void updateInputs(RobotIOInputs inputs) {
-        StatusSignal.refreshAll(signals);
+        BaseStatusSignal.refreshAll(signals);
 
-        double pivotRotations       = pivotMotor.position.getValueAsDouble() / pivotGearRatio;
+        pivotRotations       = pivotMotor.position.getValueAsDouble() / pivotGearRatio;
         double extensionRotations   = extensionMotor.position.getValueAsDouble() / extensionGearRatio - pivotRotations * pivotToExtensionCouplingRatio;
         double wristRotations       = wristMotor.position.getValueAsDouble() / wristGearRatio;
 
@@ -92,23 +110,104 @@ public class RobotIOReal implements RobotIO {
         inputs.extensionPositionMeters  = extensionRotations * extensionRotationsToMeters;
         inputs.wristPositionDegrees     = Units.rotationsToDegrees(wristRotations);
         inputs.gamePieceState           = effector.getGamePieceState();
+
+        extensionStatus.logOutputs("ExtensionMotor");
+    }
+
+    class DebugStatus {
+        final StatusSignal<Angle> position;
+        final StatusSignal<AngularVelocity> velocity;
+        final StatusSignal<AngularAcceleration> acceleration;
+        final StatusSignal<Voltage> voltage;
+        final StatusSignal<Current> current;
+        final StatusSignal<Boolean> motionMagicAtTarget;
+        final StatusSignal<Boolean> motionMagicIsRunning;
+        final StatusSignal<Double> closedLoopReference;
+        final StatusSignal<Double> closedLoopReferenceSlope;
+        final StatusSignal<Double> closedLoopOutput;
+        final StatusSignal<Double> closedLoopError;
+        final StatusSignal<Double> closedLoopProportionalOutput;
+        final StatusSignal<Double> closedLoopDerivativeOutput;
+        final StatusSignal<Double> closedLoopFeedForward;
+
+        DebugStatus(TalonFX talon, ArrayList<BaseStatusSignal> signals) {
+            signals.add(position = talon.getPosition());
+            signals.add(velocity = talon.getVelocity());
+            signals.add(acceleration = talon.getAcceleration());
+            signals.add(voltage  = talon.getMotorVoltage());
+            signals.add(current  = talon.getStatorCurrent());
+            signals.add(motionMagicAtTarget = talon.getMotionMagicAtTarget());
+            signals.add(motionMagicIsRunning = talon.getMotionMagicIsRunning());
+            signals.add(closedLoopReference = talon.getClosedLoopReference());
+            signals.add(closedLoopReferenceSlope = talon.getClosedLoopReferenceSlope());
+            signals.add(closedLoopOutput = talon.getClosedLoopOutput());
+            signals.add(closedLoopError = talon.getClosedLoopError());
+            signals.add(closedLoopProportionalOutput = talon.getClosedLoopProportionalOutput());
+            signals.add(closedLoopDerivativeOutput = talon.getClosedLoopDerivativeOutput());
+            signals.add(closedLoopFeedForward = talon.getClosedLoopFeedForward());
+        }
+
+        void logOutputs(String logKey) {
+            Logger.recordOutput(logKey + "/Position", position.getValueAsDouble());
+            Logger.recordOutput(logKey + "/Velocity", velocity.getValueAsDouble());
+            Logger.recordOutput(logKey + "/Acceleration", acceleration.getValueAsDouble());
+            Logger.recordOutput(logKey + "/Voltage", voltage.getValueAsDouble());
+            Logger.recordOutput(logKey + "/Current", current.getValueAsDouble());
+            Logger.recordOutput(logKey + "/MotionMagicAtTarget", motionMagicAtTarget.getValue());
+            Logger.recordOutput(logKey + "/MotionMagicIsRunning", motionMagicIsRunning.getValue());
+
+            double error = closedLoopError.getValueAsDouble();
+            Logger.recordOutput(logKey + "/ClosedLoopErrorFinite", Double.isFinite(error));
+            Logger.recordOutput(logKey + "/ClosedLoopErrorRaw", error);
+            Logger.recordOutput(logKey + "/ClosedLoopErrorStatus", closedLoopError.getStatus().toString());
+            Logger.recordOutput(logKey + "/ClosedLoopErrorTimestamp", closedLoopError.getTimestamp().getTime());
+
+            Logger.recordOutput(logKey + "/ClosedLoopReference", closedLoopReference.getValueAsDouble());
+            Logger.recordOutput(logKey + "/ClosedLoopReferenceSlope", closedLoopReferenceSlope.getValueAsDouble());
+            Logger.recordOutput(logKey + "/ClosedLoopOutput", closedLoopOutput.getValueAsDouble());
+            Logger.recordOutput(logKey + "/ClosedLoopProportionalOutput", closedLoopProportionalOutput.getValueAsDouble());
+            Logger.recordOutput(logKey + "/ClosedLoopDerivativeOutput", closedLoopDerivativeOutput.getValueAsDouble());
+            Logger.recordOutput(logKey + "/ClosedLoopFeedForward", closedLoopFeedForward.getValueAsDouble());
+        }
     }
 
     @Override
     public void runArmPositions(double pivotPositionDegrees, double extensionPositionMeters, double wristPositionDegrees) {
         if (!zeroed) return;
 
-        double pivotRotations       = Units.degreesToRotations(pivotPositionDegrees);
-        double extensionRotations   = extensionPositionMeters / extensionRotationsToMeters + pivotRotations * pivotToExtensionCouplingRatio;
+        double targetPivotRotations = Units.degreesToRotations(pivotPositionDegrees);
+        double extensionRotations   = extensionPositionMeters / extensionRotationsToMeters + this.pivotRotations * pivotToExtensionCouplingRatio;
         double wristRotations       = Units.degreesToRotations(wristPositionDegrees);
 
-        pivotMotor.runPosition(pivotRotations * pivotGearRatio);
+        pivotMotor.runPosition(targetPivotRotations * pivotGearRatio);
         extensionMotor.runPosition(extensionRotations * extensionGearRatio);
         wristMotor.runPosition(wristRotations * wristGearRatio);
+    }
 
-        // pivotMotor.talon.setControl(positionControl.withPosition(pivotRotations * pivotGearRatio));
-        // extensionMotor.talon.setControl(positionControl.withPosition());
-        // wristMotor.talon.setControl(positionControl.withPosition());
+    public void pivotRunVoltage(double voltage) {
+        pivotMotor.talon.setControl(voltageControl.withOutput(voltage));
+    }
+
+    public void pivotStop() {
+        pivotMotor.talon.stopMotor();
+    }
+
+    public void pivotRunPosition(double pivotPositionDegrees) {
+        double pivotRotations       = Units.degreesToRotations(pivotPositionDegrees);
+        Logger.recordOutput("Arm/RequestPivot", pivotPositionDegrees);
+        Logger.recordOutput("Arm/RotationPivot", pivotRotations);
+        Logger.recordOutput("Arm/FinalPivot", pivotRotations * pivotGearRatio);
+        pivotMotor.runPosition(pivotRotations * pivotGearRatio);
+    }
+
+    public void extensionRunPosition(double extensionPositionMeters) {
+        double extensionRotations   = extensionPositionMeters / extensionRotationsToMeters;
+        extensionMotor.runPosition(extensionRotations * extensionGearRatio);
+    }
+
+    public void wristRunPosition(double wristPositionDegrees) {
+        double wristRotations       = Units.degreesToRotations(wristPositionDegrees);
+        wristMotor.runPosition(wristRotations * wristGearRatio);
     }
 
     @Override
@@ -125,19 +224,20 @@ public class RobotIOReal implements RobotIO {
     public Command getZeroCommand(RobotContainer robot) {
         return robot.runOnce(() -> {
                 zeroed = false;
-                pivotMotor.talon.setPosition(0);
-                extensionMotor.talon.setPosition(0);
-                wristMotor.talon.setPosition(Units.degreesToRotations(wristZeroPositionDegrees) * wristGearRatio);
+                tryUntilOk(5, () -> pivotMotor.talon.setPosition(0));
+                tryUntilOk(5, () -> extensionMotor.talon.setPosition(0));
+                tryUntilOk(5, () -> wristMotor.talon.setPosition(Units.degreesToRotations(wristZeroPositionDegrees) * wristGearRatio));
         })
         .andThen(new WaitCommand(0.2))
         .andThen(() -> zeroed = true);
     }
 
-    static class EffectorIOReal extends SubsystemBase {
+    class EffectorIOReal extends SubsystemBase {
         final MotorIOTalonFX motorL, motorR, motorM;
         final ProximityIOCANrange tl, tm, tr, bm;
 
-        private final VoltageOut voltageControl = new VoltageOut(0);
+        final StatusSignal<AngularVelocity> motorMVelocity;
+        final StatusSignal<Current> motorMCurrent;
 
         private GamePieceState gamePieceState = GamePieceState.None;
         private EffectorWantedState wantedState = EffectorWantedState.Off;
@@ -156,6 +256,9 @@ public class RobotIOReal implements RobotIO {
             config.MotorOutput.Inverted = InvertedValue.Clockwise_Positive;
             motorM = new MotorIOTalonFX(effectorMiddleMotorId, config, signals);
 
+            signals.add(motorMVelocity = motorM.talon.getVelocity());
+            signals.add(motorMCurrent = motorM.talon.getSupplyCurrent());
+
             tl = new ProximityIOCANrange(canrangeTLId, signals);
             tm = new ProximityIOCANrange(canrangeTMId, signals);
             tr = new ProximityIOCANrange(canrangeTRId, signals);
@@ -164,22 +267,13 @@ public class RobotIOReal implements RobotIO {
 
         @Override
         public void periodic() {
-            if (gamePieceState == GamePieceState.None) {
-                if (bm.isDetected() && tm.isDetected()) {
-                    gamePieceState = GamePieceState.VerticalCoral;
-                } else if (tl.isDetected() && tr.isDetected()) {
-                    gamePieceState = GamePieceState.HorizontalCoral;
-                } else {
-                    // TODO: handle algae
-                }
-            } else if (!tl.isDetected() && !tm.isDetected() && !tr.isDetected() && !bm.isDetected()) {
-                gamePieceState = GamePieceState.None;
-            }
 
             Logger.recordOutput("Effector/TL", tl.isDetected());
             Logger.recordOutput("Effector/TM", tm.isDetected());
             Logger.recordOutput("Effector/TR", tr.isDetected());
             Logger.recordOutput("Effector/BM", bm.isDetected());
+            Logger.recordOutput("Effector/RollerVelocityRps", motorMVelocity.getValueAsDouble());
+            Logger.recordOutput("Effector/RollerCurrent", motorMCurrent.getValueAsDouble());
 
             MotorState motorState = switch (gamePieceState) {
                 case None -> switch (wantedState) {
@@ -188,6 +282,7 @@ public class RobotIOReal implements RobotIO {
                                                         tl.isDetected() ? MotorState.IndexingCoralRight :
                                                         tr.isDetected() || tm.isDetected() ? MotorState.IndexingCoralLeft :
                                                         MotorState.IntakeHorizontalCoralGround;
+                    case IntakeAlgae -> MotorState.IntakeAndHoldAlgae;
                     default -> MotorState.Off;
                 };
                 case VerticalCoral -> switch (wantedState) {
@@ -201,16 +296,33 @@ public class RobotIOReal implements RobotIO {
                     case EjectCoralHorizontal -> MotorState.EjectCoralHorizontal;
                     default -> MotorState.HoldingCoralHorizontal;
                 };
-                case Algae -> MotorState.Off; // TODO: algae
+                case Algae -> switch (wantedState) {
+                    case EjectAlgae -> MotorState.EjectAlgae;
+                    default -> MotorState.IntakeAndHoldAlgae;
+                };
             };
 
-            readyToEject = false;
-            if (gamePieceState == GamePieceState.VerticalCoral && motorState == MotorState.HoldingCoralVertical) {
-                readyToEject = true;
+            if (gamePieceState == GamePieceState.None) {
+                if (bm.isDetected() && tm.isDetected()) {
+                    gamePieceState = GamePieceState.VerticalCoral;
+                } else if (tl.isDetected() && tr.isDetected()) {
+                    gamePieceState = GamePieceState.HorizontalCoral;
+                }
+            } else if ((gamePieceState == GamePieceState.VerticalCoral || gamePieceState == GamePieceState.HorizontalCoral) && 
+                       !tl.isDetected() && !tm.isDetected() && !tr.isDetected() && !bm.isDetected()) {
+                gamePieceState = GamePieceState.None;
             }
-            if (gamePieceState == GamePieceState.HorizontalCoral && motorState == MotorState.HoldingCoralHorizontal) {
-                readyToEject = true;
+
+            if (gamePieceState == GamePieceState.Algae || motorState == MotorState.IntakeAndHoldAlgae) {
+                double rollerVelocity = motorMVelocity.getValueAsDouble();
+                gamePieceState = /*motorMCurrent.getValueAsDouble() > 20 &&*/ rollerVelocity < 0 && rollerVelocity > -20 ?
+                    GamePieceState.Algae : GamePieceState.None;
             }
+
+            readyToEject = 
+                (gamePieceState == GamePieceState.VerticalCoral && motorState == MotorState.HoldingCoralVertical) ||
+                (gamePieceState == GamePieceState.HorizontalCoral && motorState == MotorState.HoldingCoralHorizontal) ||
+                (gamePieceState == GamePieceState.Algae);
 
             motorL.talon.setControl(voltageControl.withOutput(motorState.motorLVoltage));
             motorM.talon.setControl(voltageControl.withOutput(motorState.motorMVoltage));
@@ -244,6 +356,9 @@ public class RobotIOReal implements RobotIO {
             HoldingCoralVertical(0, 0, 0),
             HoldingCoralHorizontal(0, 0, 1),
 
+            IntakeAndHoldAlgae(0, 0, -12),
+            EjectAlgae(0, 0, 12),
+
             EjectCoralForwards(6, 6, 6),
             EjectCoralBackwards(-6, -6, -6),
             EjectCoralHorizontal(0, 0, -10);
@@ -267,9 +382,9 @@ public class RobotIOReal implements RobotIO {
         config.CurrentLimits.SupplyCurrentLimit = 40;
         config.CurrentLimits.StatorCurrentLimit = 90;
         config.Voltage.PeakForwardVoltage = 12;
-        config.Voltage.PeakReverseVoltage = 12;
+        config.Voltage.PeakReverseVoltage = -12;
         config.MotionMagic.MotionMagicCruiseVelocity = 3 * pivotGearRatio;
-        config.MotionMagic.MotionMagicAcceleration = 1 * pivotGearRatio;
+        config.MotionMagic.MotionMagicAcceleration = 2 * pivotGearRatio;
         config.MotionMagic.MotionMagicJerk = 3 * pivotGearRatio;
         config.Slot0.kP = 5;
         config.Slot0.GravityType = GravityTypeValue.Arm_Cosine;
@@ -294,10 +409,10 @@ public class RobotIOReal implements RobotIO {
         config.CurrentLimits.SupplyCurrentLimit = 40;
         config.CurrentLimits.StatorCurrentLimit = 90;
         config.Voltage.PeakForwardVoltage = 12;
-        config.Voltage.PeakReverseVoltage = 12;
-        config.MotionMagic.MotionMagicCruiseVelocity = 8 * extensionMetersToMotorRotations;
-        config.MotionMagic.MotionMagicAcceleration = 15 * extensionMetersToMotorRotations;
-        config.MotionMagic.MotionMagicJerk = 25 * extensionMetersToMotorRotations;
+        config.Voltage.PeakReverseVoltage = -12;
+        config.MotionMagic.MotionMagicCruiseVelocity = 5 * extensionMetersToMotorRotations;
+        config.MotionMagic.MotionMagicAcceleration = 8 * extensionMetersToMotorRotations;
+        config.MotionMagic.MotionMagicJerk = 15 * extensionMetersToMotorRotations;
         config.Slot0.kP = 5;
         config.Slot0.GravityType = GravityTypeValue.Elevator_Static;
 
@@ -319,10 +434,10 @@ public class RobotIOReal implements RobotIO {
         config.CurrentLimits.SupplyCurrentLimit = 20;
         config.CurrentLimits.StatorCurrentLimit = 60;
         config.Voltage.PeakForwardVoltage = 12;
-        config.Voltage.PeakReverseVoltage = 12;
+        config.Voltage.PeakReverseVoltage = -12;
         config.MotionMagic.MotionMagicCruiseVelocity = 3 * wristGearRatio;
-        config.MotionMagic.MotionMagicAcceleration = 5 * wristGearRatio;
-        config.MotionMagic.MotionMagicJerk = 200 * wristGearRatio;
+        config.MotionMagic.MotionMagicAcceleration = 6 * wristGearRatio;
+        config.MotionMagic.MotionMagicJerk = 20 * wristGearRatio;
         config.Slot0.kP = 5;
         config.Slot0.GravityType = GravityTypeValue.Arm_Cosine;
 
@@ -332,15 +447,14 @@ public class RobotIOReal implements RobotIO {
     static class MotorIOTalonFX {
         final TalonFX talon;
         final StatusSignal<Angle> position;
+
         private final MotionMagicVoltage positionControl = new MotionMagicVoltage(0);
 
         MotorIOTalonFX(int deviceId, TalonFXConfiguration config, List<BaseStatusSignal> signals) {
             talon = new TalonFX(deviceId, TunerConstants.kCANBus);
-            talon.getConfigurator().apply(config);
+            tryUntilOk(5, () -> talon.getConfigurator().apply(config));
 
-            position = talon.getPosition();
-
-            signals.add(position);
+            signals.add(position = talon.getPosition());
             talon.optimizeBusUtilization();
         }
 
@@ -358,7 +472,10 @@ public class RobotIOReal implements RobotIO {
             CANrangeConfiguration config = new CANrangeConfiguration();
             config.ProximityParams.ProximityHysteresis = 0.01;
             config.ProximityParams.ProximityThreshold = 0.07; // in meters
-            config.ProximityParams.MinSignalStrengthForValidMeasurement = 6000;
+            config.ProximityParams.MinSignalStrengthForValidMeasurement = 5000;
+            config.FovParams.FOVRangeX = 12;
+            config.FovParams.FOVRangeY = 12;
+            tryUntilOk(5, () -> canrange.getConfigurator().apply(config));
 
             isDetected = canrange.getIsDetected();
 
@@ -368,6 +485,13 @@ public class RobotIOReal implements RobotIO {
 
         boolean isDetected() {
             return isDetected.getValue();
+        }
+    }
+
+    static void tryUntilOk(int maxAttempts, Supplier<StatusCode> command) {
+        for (int i = 0; i < maxAttempts; i++) {
+            var error = command.get();
+            if (error.isOK()) break;
         }
     }
 }

@@ -10,12 +10,10 @@ import static edu.wpi.first.units.Units.Meters;
 import static edu.wpi.first.units.Units.MetersPerSecond;
 import static edu.wpi.first.units.Units.Radians;
 
-import java.util.function.Supplier;
-
-import org.littletonrobotics.junction.AutoLog;
 import org.littletonrobotics.junction.Logger;
 import org.littletonrobotics.junction.networktables.NT4Publisher;
 
+import com.ctre.phoenix6.Utils;
 import com.ctre.phoenix6.swerve.SwerveRequest;
 import com.ctre.phoenix6.swerve.SwerveDrivetrain.SwerveDriveState;
 
@@ -37,9 +35,9 @@ import edu.wpi.first.math.numbers.N3;
 import edu.wpi.first.math.util.Units;
 import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj2.command.Command;
+import edu.wpi.first.wpilibj2.command.CommandScheduler;
 import edu.wpi.first.wpilibj2.command.Commands;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
-import edu.wpi.first.wpilibj2.command.WaitUntilCommand;
 import edu.wpi.first.wpilibj2.command.button.CommandXboxController;
 import frc.robot.commands.DriveToPose;
 import frc.robot.generated.TunerConstants;
@@ -50,17 +48,12 @@ import frc.robot.subsystems.vision.VisionIOPhotonVision;
 import frc.robot.subsystems.vision.VisionIOPhotonVisionSim;
 
 public class RobotContainer extends SubsystemBase {
-    @AutoLog
-    static class DrivetrainIOInputs {
-        Pose2d pose = Pose2d.kZero;
-    }
-
     public static class DrivetrainIO {
         private static final double maxSpeedMetersPerSec = TunerConstants.kSpeedAt12Volts.in(MetersPerSecond);
         private static final double maxRotationSpeedRadPerSec = Math.PI;
 
         private final SwerveRequest.FieldCentric driveRequest = new SwerveRequest.FieldCentric().withDeadband(maxSpeedMetersPerSec * 0.05);
-        private final SwerveRequest.ApplyFieldSpeeds velocityRequest = new SwerveRequest.ApplyFieldSpeeds();
+        private final SwerveRequest.ApplyRobotSpeeds velocityRequest = new SwerveRequest.ApplyRobotSpeeds();
 
         public final CommandSwerveDrivetrain drivetrain = TunerConstants.createDrivetrain();
 
@@ -95,13 +88,12 @@ public class RobotContainer extends SubsystemBase {
         public void setJoystickDrive(CommandXboxController controller) {
             drivetrain.setDefaultCommand(
                     drivetrain.applyRequest(() -> driveRequest
-                            .withVelocityX(-controller.getLeftY() * maxSpeedMetersPerSec)
-                            .withVelocityY(-controller.getLeftX() * maxSpeedMetersPerSec)
-                            .withRotationalRate(-controller.getRightX() * maxRotationSpeedRadPerSec)));
+                            .withVelocityX(-controller.getLeftY() * maxSpeedMetersPerSec * 0.6)
+                            .withVelocityY(-controller.getLeftX() * maxSpeedMetersPerSec * 0.6)
+                            .withRotationalRate(-controller.getRightX() * maxRotationSpeedRadPerSec * 0.6)));
         }
     }
 
-    private final DrivetrainIOInputsAutoLogged drivetrainInputs = new DrivetrainIOInputsAutoLogged();
     public final DrivetrainIO drivetrainIO = new DrivetrainIO();
 
     public final RobotIOInputsAutoLogged robotInputs = new RobotIOInputsAutoLogged();
@@ -138,20 +130,20 @@ public class RobotContainer extends SubsystemBase {
             switch (robotInputs.gamePieceState) {
                 case None ->              runPose(ArmPose.Stow);
                 case VerticalCoral ->     runPose(ArmPose.CoralTransit);
-                case HorizontalCoral ->   runPose(ArmPose.CoralTransit);
+                case HorizontalCoral ->   runPose(ArmPose.L1Score);
                 case Algae ->             runPose(ArmPose.AlgaeTransit);
             }
         }));
     }
     
-    static final double pivotPositionToleranceDegrees       = 2;
+    static final double pivotPositionToleranceDegrees       = 1;
     static final double extensionPositionToleranceMeters    = 0.04;
-    static final double wristPositionToleranceDegrees       = 2;
+    static final double wristPositionToleranceDegrees       = 1;
 
     public boolean atTarget(ArmPose targetPose) {
         return
-            MathUtil.isNear(targetPose.pivotPositionDegrees,    robotInputs.pivotPositionDegrees,       pivotPositionToleranceDegrees) &&
-            MathUtil.isNear(targetPose.extensionPositionMeters, robotInputs.extensionPositionMeters,    extensionPositionToleranceMeters) &&
+            MathUtil.isNear(targetPose.pivotPositionDegrees,    robotInputs.pivotPositionDegrees,       pivotPositionToleranceDegrees)      &&
+            MathUtil.isNear(targetPose.extensionPositionMeters, robotInputs.extensionPositionMeters,    extensionPositionToleranceMeters)   &&
             MathUtil.isNear(targetPose.wristPositionDegrees,    robotInputs.wristPositionDegrees,       wristPositionToleranceDegrees);
     }
 
@@ -160,12 +152,15 @@ public class RobotContainer extends SubsystemBase {
         io.updateInputs(robotInputs);
         Logger.processInputs("IO", robotInputs);
 
-        drivetrainInputs.pose = drivetrainIO.getPose();
-        Logger.processInputs("Odometry/Robot", drivetrainInputs);
-
-        visualizer.update(drivetrainIO.getPose());
-
+        Pose2d drivetrainPose = drivetrainIO.getPose(); 
         autoScore.updatePose();
+        visualizer.update(drivetrainPose);
+
+        Logger.recordOutput("Odometry/DriveTrainPose", drivetrainPose);
+        Logger.recordOutput("Odometry/ReefPose", autoScore.poseEstimatorReef.getEstimatedPosition());
+        Logger.recordOutput("Odometry/HubPose", autoScore.poseEstimatorHub.getEstimatedPosition());
+        Logger.recordOutput("AutoScore/AlgaeScorePose", autoScore.hubAlgaePose);
+        Logger.recordOutput("AutoScore/DriveTarget", autoScore.driveTarget);
     }
 
     public Command runPoseCommand(ArmPose targetPose) {
@@ -175,14 +170,16 @@ public class RobotContainer extends SubsystemBase {
     private Command intakeCommand(ArmPose armPose, EffectorWantedState effectorState) {
         return runPoseCommand(armPose)
         .andThen(run(() -> io.setEffectorWantedState(effectorState))
-                .handleInterrupt(() -> io.setEffectorWantedState(EffectorWantedState.Off)))
-        .until(() -> robotInputs.gamePieceState != GamePieceState.None);
+                .handleInterrupt(() -> io.setEffectorWantedState(EffectorWantedState.Off)));
+        // .until(() -> robotInputs.gamePieceState != GamePieceState.None);
     }
 
     void runPose(ArmPose targetPose) {
         boolean stopPivot       = (robotInputs.extensionPositionMeters > 0.3  && targetPose.pivotPositionDegrees < 30) || // going down from the top
                                   (robotInputs.wristPositionDegrees < 0       && targetPose.pivotPositionDegrees < 30);
-        boolean stopExtension   = (robotInputs.pivotPositionDegrees < 5       && targetPose.extensionPositionMeters > 0.01);
+        boolean stopExtension   = (robotInputs.pivotPositionDegrees < 5       && targetPose.extensionPositionMeters > 0.01) ||
+                                  (robotInputs.extensionPositionMeters < 0.6  && targetPose.pivotPositionDegrees > 45 &&
+                                   robotInputs.pivotPositionDegrees < 45      && targetPose.extensionPositionMeters > 0.6);
         boolean stopWrist       = (robotInputs.pivotPositionDegrees < 30      && targetPose.wristPositionDegrees < 0) ||
                                   (robotInputs.extensionPositionMeters < 0.25 && targetPose.wristPositionDegrees > 130);
 
@@ -196,53 +193,44 @@ public class RobotContainer extends SubsystemBase {
         drivetrainIO.setJoystickDrive(controller);
 
         controller.start().onTrue(drivetrainIO.resetHeading());
-        controller.back().onTrue(io.getZeroCommand(this));
-
-        Command alignL1Left   = autoScore.alignReefCommand(ReefLevel.L1, true);
-        Command alignL1Right  = autoScore.alignReefCommand(ReefLevel.L1, false);
-        Command alignL2Left   = autoScore.alignReefCommand(ReefLevel.L2, true);
-        Command alignL2Right  = autoScore.alignReefCommand(ReefLevel.L2, false);
-        Command alignL3Left   = autoScore.alignReefCommand(ReefLevel.L3, true);
-        Command alignL3Right  = autoScore.alignReefCommand(ReefLevel.L3, false);
-        Command alignL4Left   = autoScore.alignReefCommand(ReefLevel.L4, true);
-        Command alignL4Right  = autoScore.alignReefCommand(ReefLevel.L4, false);
+        controller.back().onTrue(io.getZeroCommand(this).ignoringDisable(true));
 
         controller.a().whileTrue(defer(() -> switch (robotInputs.gamePieceState) {
             case None ->            intakeCommand(ArmPose.CoralIntakeGround, EffectorWantedState.IntakeHorizontalCoralGround);
-            case VerticalCoral ->   alignL2Left;
-            case HorizontalCoral -> alignL1Left;
+            case VerticalCoral ->   autoScore.alignReefCommand(ReefLevel.L2, true);
+            case HorizontalCoral -> autoScore.alignReefCommand(ReefLevel.L1, true);
             case Algae ->           Commands.none();
         }));
 
         controller.b().whileTrue(defer(() -> switch (robotInputs.gamePieceState) {
             case None ->            intakeCommand(ArmPose.CoralIntakeGround, EffectorWantedState.IntakeVerticalCoralGround);
-            case VerticalCoral ->   alignL2Right;
-            case HorizontalCoral -> alignL1Right;
-            case Algae ->           Commands.none();
+            case VerticalCoral ->   autoScore.alignReefCommand(ReefLevel.L2, false);
+            case HorizontalCoral -> autoScore.alignReefCommand(ReefLevel.L1, false);
+            case Algae ->           autoScore.alignHubCommand();
         }));
 
         controller.x().whileTrue(defer(() -> switch (robotInputs.gamePieceState) {
-            case None ->            Commands.none();
-            case VerticalCoral ->   alignL3Left;
-            case HorizontalCoral -> alignL1Left;
-            case Algae ->           Commands.none();
-        }));
-        
-        controller.y().whileTrue(defer(() -> switch (robotInputs.gamePieceState) {
-            case None ->            Commands.none();
-            case VerticalCoral ->   alignL3Right;
-            case HorizontalCoral -> alignL1Right;
+            case None ->            intakeCommand(ArmPose.AlgaeIntakeGround, EffectorWantedState.IntakeAlgae);
+            case VerticalCoral ->   autoScore.alignReefCommand(ReefLevel.L3, true);
+            case HorizontalCoral -> autoScore.alignReefCommand(ReefLevel.L1, true);
             case Algae ->           Commands.none();
         }));
 
-        controller.leftTrigger().whileTrue(alignL4Left);
-        controller.rightTrigger().whileTrue(alignL4Right);
+        controller.y().whileTrue(defer(() -> switch (robotInputs.gamePieceState) {
+            case None ->            Commands.none();
+            case VerticalCoral ->   autoScore.alignReefCommand(ReefLevel.L3, false);
+            case HorizontalCoral -> autoScore.alignReefCommand(ReefLevel.L1, false);
+            case Algae ->           Commands.none();
+        }));
+
+        controller.leftTrigger().whileTrue(autoScore.alignReefCommand(ReefLevel.L4, true));
+        controller.rightTrigger().whileTrue(autoScore.alignReefCommand(ReefLevel.L4, false));
 
         controller.rightBumper().whileTrue(autoScore.ejectCommand());
     }
 
     public class AutoScore {
-        private static final double tagIntermediateOffsetX = 0.75;
+        private static final double tagIntermediateOffsetX = 1;
         private static final double tagScoreOffsetX = 0.55;
         private static final double tagScoreOffsetY = 0.19;
 
@@ -251,12 +239,6 @@ public class RobotContainer extends SubsystemBase {
 
         private static final Pose3d tag7Pose = VisionConstants.aprilTagLayout.getTagPose(7).get();
 
-        private static final double reefNearDriveToleranceMeters = 2;
-        private static final Rotation2d reefNearThetaTolerance    = new Rotation2d(Degrees.of(10).in(Radians));
-
-        private static final double reefAlignDriveToleranceMeters = 2;
-        private static final Rotation2d reefAlignedThetaTolerance = new Rotation2d(Degrees.of(2).in(Radians));
-
         private static final ChassisSpeeds forwardEjectionBackoffSpeed  = new ChassisSpeeds(-1, 0, 0);
         private static final ChassisSpeeds backwardEjectionBackoffSpeed = new ChassisSpeeds(1, 0, 0);
 
@@ -264,15 +246,12 @@ public class RobotContainer extends SubsystemBase {
         private final SwerveDrivePoseEstimator poseEstimatorReef = new SwerveDrivePoseEstimator(kinematics, Rotation2d.kZero, drivetrainIO.drivetrain.getState().ModulePositions, Pose2d.kZero);
         private final SwerveDrivePoseEstimator poseEstimatorHub = new SwerveDrivePoseEstimator(kinematics, Rotation2d.kZero, drivetrainIO.drivetrain.getState().ModulePositions, Pose2d.kZero);
 
-        private Pose2d driveTarget;
-        private Supplier<Pose2d> robotPoseSupplier;
-        private DriveToPose driveToPose = new DriveToPose(drivetrainIO, () -> driveTarget, robotPoseSupplier);
+        private Pose2d driveTarget = Pose2d.kZero;
+        private DriveToPose driveToPose = new DriveToPose(drivetrainIO, () -> driveTarget, this::getRobotPose);
 
         private ScoreTarget currentTarget = null;
 
         class ScoreTarget {
-            private final ReefLevel level;
-            private final boolean isFront;
             private final Pose2d intermediateTarget;
             private final Pose2d alignTarget;
             private final ArmPose armPose;
@@ -281,10 +260,10 @@ public class RobotContainer extends SubsystemBase {
             private final ChassisSpeeds ejectBackoffSpeed;
 
             ScoreTarget(ReefLevel reefLevel, boolean isLeft) {
-                level = robotInputs.gamePieceState == GamePieceState.HorizontalCoral ? ReefLevel.L1 : reefLevel;
+                ReefLevel level = robotInputs.gamePieceState == GamePieceState.HorizontalCoral ? ReefLevel.L1 : reefLevel;
 
                 Pose2d targetPose = tag7Pose.toPose2d();
-                isFront =
+                boolean isFront =
                     level == ReefLevel.L1 ||
                     level == ReefLevel.L4 || // disable L4Backwards
                     poseEstimatorReef.getEstimatedPosition().getRotation().minus(targetPose.getRotation()).getCos() < 0;
@@ -311,66 +290,85 @@ public class RobotContainer extends SubsystemBase {
                 
                 ejectBackoffSpeed = isFront ? forwardEjectionBackoffSpeed : backwardEjectionBackoffSpeed;
             }
+
+            ScoreTarget() {
+                intermediateTarget = hubAlgaePose;
+                alignTarget = hubAlgaePose;
+                armPose = ArmPose.AlgaeScoreHub;
+                effectorPrepState = EffectorWantedState.IntakeAlgae;
+                effectorEjectState = EffectorWantedState.EjectAlgae;
+                ejectBackoffSpeed = forwardEjectionBackoffSpeed;
+            }
         }
 
-        private Command driveCommand(Pose2d target, Supplier<Pose2d> poseSupplier) {
-            return driveToPose.beforeStarting(() -> {
-                driveTarget = target;
-                robotPoseSupplier = poseSupplier;
-            });
+        private Command driveCommand(Pose2d target) {
+            return driveToPose.beforeStarting(() -> driveTarget = target);
         }
+
+        private static final double reefNearDriveToleranceMeters = 2;
+        private static final Rotation2d reefNearThetaTolerance    = new Rotation2d(Degrees.of(10).in(Radians));
+
+        private static final double reefAlignDriveToleranceMeters = 0.02;
+        private static final Rotation2d reefAlignedThetaTolerance = new Rotation2d(Degrees.of(2).in(Radians));
 
         public Command alignReefCommand(ReefLevel level, boolean isLeft) {
             return defer(() -> {
                 ScoreTarget target = new ScoreTarget(level, isLeft);
                 currentTarget = target;
                 return Commands.parallel(
-                    driveCommand(target.intermediateTarget, poseEstimatorReef::getEstimatedPosition),
+                    driveCommand(target.intermediateTarget),
                     Commands.waitUntil(() -> driveToPose.withinTolerance(reefNearDriveToleranceMeters, reefNearThetaTolerance))
-                        .finallyDo(() -> driveTarget = target.alignTarget),
-                    new WaitUntilCommand(() -> driveToPose.withinTolerance(reefAlignDriveToleranceMeters, reefAlignedThetaTolerance))
                         .andThen(Commands.parallel(
+                            Commands.runOnce(() -> driveTarget = target.alignTarget),
                             runPoseCommand(target.armPose),
                             Commands.runOnce(() -> {if (target.effectorPrepState != EffectorWantedState.Off) io.setEffectorWantedState(target.effectorPrepState);})
                         ))
                 ); 
-            });
+            }).finallyDo(() -> CommandScheduler.getInstance().removeComposedCommand(driveToPose));
         }
 
-        private static final Pose2d hubAlgaePose = new Pose2d(Inches.of(135), Inches.of(159), Rotation2d.kZero);
+        Pose2d getRobotPose() {
+            if (robotInputs.gamePieceState == GamePieceState.Algae) return poseEstimatorHub.getEstimatedPosition();
+            else return poseEstimatorReef.getEstimatedPosition();
+        }
+
+        private final Pose2d hubAlgaePose = new Pose2d(Inches.of(120), Inches.of(159), Rotation2d.kZero);
+        private final ScoreTarget hubAlgaeTarget = new ScoreTarget();
 
         Command alignHubCommand() {
-            return driveCommand(hubAlgaePose, poseEstimatorHub::getEstimatedPosition)
-                    .andThen(runPoseCommand(ArmPose.AlgaeTransit));
+            DriveToPose alignHub = new DriveToPose(drivetrainIO, () -> hubAlgaePose, poseEstimatorHub::getEstimatedPosition);
+            currentTarget = hubAlgaeTarget;
+            return alignHub.alongWith(
+                    Commands.waitUntil(() -> alignHub.withinTolerance(0.3, new Rotation2d(Degrees.of(10).in(Radians))))
+                        .andThen(runPoseCommand(ArmPose.AlgaeScoreHub))
+                );
         }
 
         public Command ejectCommand() {
-            return Commands.run(() -> io.setEffectorWantedState(currentTarget.effectorEjectState))
-                .until(() -> robotInputs.gamePieceState != GamePieceState.None)
+            return run(() -> io.setEffectorWantedState(currentTarget.effectorEjectState))
+                .until(() -> robotInputs.gamePieceState == GamePieceState.None)
                 .andThen(Commands.run(() -> drivetrainIO.runVelocity(currentTarget.ejectBackoffSpeed)).withTimeout(.6))
                 .onlyIf(() -> currentTarget != null && atTarget(currentTarget.armPose) && io.effectorReadyToEject());
         }
 
         public void updatePose() {
             SwerveDriveState driveState = drivetrainIO.drivetrain.getState();
-            poseEstimatorReef.updateWithTime(driveState.Timestamp, driveState.RawHeading, driveState.ModulePositions);
-            poseEstimatorReef.updateWithTime(driveState.Timestamp, driveState.RawHeading, driveState.ModulePositions);
+            double timestamp = Utils.currentTimeToFPGATime(driveState.Timestamp);
+            poseEstimatorReef.updateWithTime(timestamp, driveState.RawHeading, driveState.ModulePositions);
+            poseEstimatorHub.updateWithTime(timestamp, driveState.RawHeading, driveState.ModulePositions);
         }
 
         public void visionConsumer(Pose2d visionRobotPoseMeters, double timestampSeconds, Matrix<N3, N1> visionMeasurementStdDevs) {
             double fieldCenterX = VisionConstants.aprilTagLayout.getFieldLength() / 2;
-            if (robotInputs.gamePieceState == GamePieceState.Algae) {
-                if (visionRobotPoseMeters.getMeasureX().in(Meters) < fieldCenterX) {
-                    // only add pose mesurement when we are on blue side of the field (tag25, 26)
-                    // only update vision pose (used for auto score, do not update the drivetrain pose)
-                    poseEstimatorHub.addVisionMeasurement(visionRobotPoseMeters, timestampSeconds);
-                }
-            } else {
-                if (visionRobotPoseMeters.getMeasureX().in(Meters) > fieldCenterX) {
-                    // only add pose mesurement when we are on red side of the field (tag7)
-                    // only update vision pose (used for auto score, do not update the drivetrain pose)
-                    poseEstimatorReef.addVisionMeasurement(visionRobotPoseMeters, timestampSeconds);
-                }
+            if (visionRobotPoseMeters.getMeasureX().in(Meters) < fieldCenterX) {
+                // only add pose mesurement when we are on blue side of the field (tag25, 26)
+                // only update vision pose (used for auto score, do not update the drivetrain pose)
+                poseEstimatorHub.addVisionMeasurement(visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
+            }
+            if (visionRobotPoseMeters.getMeasureX().in(Meters) > fieldCenterX) {
+                // only add pose mesurement when we are on red side of the field (tag7)
+                // only update vision pose (used for auto score, do not update the drivetrain pose)
+                poseEstimatorReef.addVisionMeasurement(visionRobotPoseMeters, timestampSeconds, visionMeasurementStdDevs);
             }
         }
     }
@@ -407,20 +405,25 @@ public class RobotContainer extends SubsystemBase {
         Off,
         IntakeVerticalCoralGround,
         IntakeHorizontalCoralGround,
+        IntakeAlgae,
         IndexCoralForward,
         IndexCoralBackward,
         EjectCoralForwards,
         EjectCoralBackwards,
         EjectCoralHorizontal,
+        EjectAlgae,
     };
 
     enum ArmPose {
         Stow(4, 0, 120),
         CoralTransit(70, 0, 80),
-        AlgaeTransit(90, 0, -20),
+        AlgaeTransit(70, 0, -20),
 
-        CoralIntakeGround(1, 0.0, 2),
+        CoralIntakeGround(1, 0.0, 3),
         CoralIntakeStation(70.0, 0.03, -31.0),
+
+        AlgaeIntakeGround(32, 0, -85.0),
+        AlgaeScoreHub(70, 1.0, -25),
 
         L1Score(38.0, 0.0, -8.0),
         L2ScoreForwards(38.0, 0.24, 105.0 /* 118(2910's)TODO */),

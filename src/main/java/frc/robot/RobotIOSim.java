@@ -69,4 +69,24 @@ public class RobotIOSim extends SubsystemBase implements RobotIO {
     public Command getZeroCommand(RobotContainer robot) {
         return Commands.none();
     }
+
+    @Override
+    public void pivotRunPosition(double pivotPositionDegrees) {
+    }
+
+    @Override
+    public void extensionRunPosition(double extensionPositionMeters) {
+    }
+
+    @Override
+    public void wristRunPosition(double wristPositionDegrees) {
+    }
+
+    @Override
+    public void pivotRunVoltage(double voltage) {
+    }
+
+    @Override
+    public void pivotStop() {
+    }
 }

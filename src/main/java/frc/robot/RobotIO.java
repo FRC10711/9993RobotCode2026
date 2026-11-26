@@ -20,4 +20,11 @@ public interface RobotIO {
     public void setEffectorWantedState(EffectorWantedState wantedState);
     public boolean effectorReadyToEject();
     public Command getZeroCommand(RobotContainer robot);
+
+    public void pivotRunPosition(double pivotPositionDegrees);
+    public void extensionRunPosition(double extensionPositionMeters);
+    public void wristRunPosition(double wristPositionDegrees);
+
+    public void pivotRunVoltage(double voltage);
+    public void pivotStop();
 }
